@@ -1,0 +1,440 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>WANDER</title>
+<style>
+  html,body{margin:0;padding:0;background:#000;overflow:hidden;font-family:'Courier New',monospace;}
+  canvas{display:block;image-rendering:pixelated;}
+  #ui{position:fixed;top:0;left:0;width:100%;height:100%;pointer-events:none;color:#e9dfc9;}
+  #hud{position:absolute;bottom:0;left:0;width:100%;padding:10px 20px;box-sizing:border-box;
+       background:linear-gradient(transparent,rgba(20,14,8,.75));display:flex;justify-content:space-between;
+       align-items:flex-end;font-size:16px;letter-spacing:1px;text-shadow:2px 2px 0 #000;}
+  #startScreen,#levelScreen{position:absolute;top:0;left:0;width:100%;height:100%;
+       background:rgba(20,16,12,.95);display:flex;flex-direction:column;align-items:center;justify-content:center;
+       pointer-events:all;text-align:center;color:#e8ddc7;}
+  #levelScreen{display:none;}
+  h1{font-size:42px;color:#f3d9a4;text-shadow:0 0 14px #a97c3a;letter-spacing:5px;margin-bottom:6px;}
+  h2{font-size:22px;color:#eee;letter-spacing:2px;}
+  p{max-width:520px;line-height:1.5;font-size:14px;color:#bdb097;}
+  button{margin-top:20px;padding:12px 28px;font-size:16px;background:#3a2f22;color:#f0e3c4;
+         border:2px solid #8a6a3a;cursor:pointer;letter-spacing:2px;font-family:inherit;border-radius:3px;}
+  button:hover{background:#4c3e2c;}
+  #crosshair{position:absolute;top:50%;left:50%;width:10px;height:10px;margin:-5px 0 0 -5px;
+       border-radius:50%;border:1px solid rgba(255,240,210,.55);}
+  #vignette{position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;
+       box-shadow: inset 0 0 180px 60px rgba(10,6,2,.55);}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="ui">
+  <div id="vignette"></div>
+  <div id="crosshair"></div>
+  <div id="hud">
+    <div id="levelLabel">PATH 1 / 40</div>
+    <div id="soundBtn" style="pointer-events:all;cursor:pointer;border:1px solid #8a6a3a;padding:4px 8px;border-radius:3px;">MUSIC: ON</div>
+  </div>
+
+  <div id="startScreen">
+    <h1>WANDER</h1>
+    <p>Forty quiet halls, each with one true way through. No map, no danger &mdash;
+    just walk, look at what's on the walls, and find your way to the light at the end.
+    Take your time.</p>
+    <p style="color:#8a7c60;">WASD to move &middot; Mouse to look &middot; Click to begin</p>
+    <button id="startBtn">BEGIN WANDERING</button>
+  </div>
+
+  <div id="levelScreen">
+    <h2 id="levelCompleteTitle">YOU FOUND THE WAY</h2>
+    <p id="levelCompleteText"></p>
+    <button id="nextBtn">CONTINUE</button>
+  </div>
+</div>
+
+<script>
+/* ============================================================
+   WANDER
+   A cozy, combat-free companion to the raycasting maze engine.
+   Same core renderer and audio approach, no enemies, no combat,
+   framed pictures scattered on some walls. All original code
+   and procedurally generated content.
+   ============================================================ */
+
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+let W, H;
+function resize(){ W = canvas.width = window.innerWidth; H = canvas.height = window.innerHeight; }
+resize();
+window.addEventListener('resize', resize);
+
+const TOTAL_LEVELS = 40;
+
+// ---------- Maze generation (recursive backtracker => exactly one path between any two cells) ----------
+function generateMaze(size){
+  const grid = [];
+  for(let y=0;y<size;y++){
+    const row = [];
+    for(let x=0;x<size;x++) row.push({x,y,visited:false,walls:{N:true,S:true,E:true,W:true}});
+    grid.push(row);
+  }
+  const stack = [];
+  let current = grid[0][0];
+  current.visited = true;
+  stack.push(current);
+  const dirs = [
+    {dx:0,dy:-1,me:'N',opp:'S'},
+    {dx:0,dy:1,me:'S',opp:'N'},
+    {dx:1,dy:0,me:'E',opp:'W'},
+    {dx:-1,dy:0,me:'W',opp:'E'},
+  ];
+  while(stack.length){
+    current = stack[stack.length-1];
+    const neighbors = [];
+    for(const d of dirs){
+      const nx = current.x+d.dx, ny = current.y+d.dy;
+      if(nx>=0&&ny>=0&&nx<size&&ny<size&&!grid[ny][nx].visited) neighbors.push({cell:grid[ny][nx], d});
+    }
+    if(neighbors.length===0){ stack.pop(); continue; }
+    const pick = neighbors[Math.floor(Math.random()*neighbors.length)];
+    current.walls[pick.d.me] = false;
+    pick.cell.walls[pick.d.opp] = false;
+    pick.cell.visited = true;
+    stack.push(pick.cell);
+  }
+  return grid;
+}
+
+function farthestCell(grid, size){
+  const key = (x,y)=>y*size+x;
+  const dist = new Array(size*size).fill(-1);
+  dist[0] = 0;
+  const q = [{x:0,y:0}];
+  let farthest = {x:0,y:0};
+  while(q.length){
+    const cur = q.shift();
+    const cell = grid[cur.y][cur.x];
+    const d = dist[key(cur.x,cur.y)];
+    if(d > dist[key(farthest.x,farthest.y)]) farthest = cur;
+    const moves = [];
+    if(!cell.walls.N) moves.push({x:cur.x,y:cur.y-1});
+    if(!cell.walls.S) moves.push({x:cur.x,y:cur.y+1});
+    if(!cell.walls.E) moves.push({x:cur.x+1,y:cur.y});
+    if(!cell.walls.W) moves.push({x:cur.x-1,y:cur.y});
+    for(const m of moves){
+      const k = key(m.x,m.y);
+      if(dist[k]===-1){ dist[k]=d+1; q.push(m); }
+    }
+  }
+  return farthest;
+}
+
+function mazeToMap(grid, size){
+  const dim = size*2+1;
+  const map = [];
+  for(let i=0;i<dim;i++) map.push(new Array(dim).fill(1));
+  for(let y=0;y<size;y++){
+    for(let x=0;x<size;x++){
+      const cx = x*2+1, cy = y*2+1;
+      map[cy][cx] = 0;
+      const cell = grid[y][x];
+      if(!cell.walls.N) map[cy-1][cx] = 0;
+      if(!cell.walls.S) map[cy+1][cx] = 0;
+      if(!cell.walls.E) map[cy][cx+1] = 0;
+      if(!cell.walls.W) map[cy][cx-1] = 0;
+    }
+  }
+  return {map, dim};
+}
+
+// ---------- Cozy color palettes, rotate per level ----------
+const PALETTES = [
+  { wall:[150,108,72],  floor:[38,28,20],  ceil:[30,24,26], name:'terracotta' },
+  { wall:[92,120,96],   floor:[24,30,24],  ceil:[22,26,28], name:'sage' },
+  { wall:[92,104,132],  floor:[20,22,30],  ceil:[18,20,26], name:'dusty blue' },
+  { wall:[168,140,74],  floor:[34,28,18],  ceil:[26,22,20], name:'mustard' },
+  { wall:[138,96,110],  floor:[28,20,24],  ceil:[24,20,24], name:'plum' },
+];
+
+// ---------- Level state ----------
+let level = 1;
+let map = [], mapDim = 0, frameMap = {};
+let player = { x:1.5, y:1.5, angle:0, speed:2.2, radius:0.28 };
+let exitPos = {x:0,y:0};
+let palette = PALETTES[0];
+let brightnessMin = 0.42, fogDist = 11;
+let gameActive = false;
+let keys = {};
+
+const PICTURE_TYPES = ['landscape','abstract','stars','blank'];
+
+function buildLevel(n){
+  const size = 4 + Math.floor(n/3.2);
+  const grid = generateMaze(size);
+  const exitCell = farthestCell(grid, size);
+  const built = mazeToMap(grid, size);
+  map = built.map; mapDim = built.dim;
+
+  player.x = 1.5; player.y = 1.5; player.angle = 0;
+  exitPos = { x: exitCell.x*2+1 + 0.5, y: exitCell.y*2+1 + 0.5 };
+
+  palette = PALETTES[(n-1) % PALETTES.length];
+  brightnessMin = Math.max(0.5 - n*0.004, 0.3);
+  fogDist = Math.max(12 - n*0.06, 8);
+
+  // scatter picture frames on some interior wall cells adjacent to open paths
+  frameMap = {};
+  for(let y=1;y<mapDim-1;y++){
+    for(let x=1;x<mapDim-1;x++){
+      if(map[y][x]!==1) continue;
+      const neighborsOpen =
+        (map[y-1][x]===0?1:0)+(map[y+1][x]===0?1:0)+(map[y][x-1]===0?1:0)+(map[y][x+1]===0?1:0);
+      if(neighborsOpen>0 && Math.random() < 0.10){
+        const type = PICTURE_TYPES[Math.floor(Math.random()*PICTURE_TYPES.length)];
+        const hue = Math.random();
+        frameMap[x+','+y] = { type, hue };
+      }
+    }
+  }
+
+  document.getElementById('levelLabel').textContent = 'PATH ' + n + ' / ' + TOTAL_LEVELS;
+}
+
+function isWall(x,y){
+  const mx = Math.floor(x), my = Math.floor(y);
+  if(mx<0||my<0||mx>=mapDim||my>=mapDim) return true;
+  return map[my][mx] === 1;
+}
+
+// ---------- Input ----------
+document.addEventListener('keydown', e=>keys[e.key.toLowerCase()]=true);
+document.addEventListener('keyup', e=>keys[e.key.toLowerCase()]=false);
+
+let pointerLocked = false;
+canvas.addEventListener('click', ()=>{
+  if(!gameActive) return;
+  if(!pointerLocked){ canvas.requestPointerLock(); }
+});
+document.addEventListener('pointerlockchange', ()=>{ pointerLocked = document.pointerLockElement===canvas; });
+document.addEventListener('mousemove', e=>{
+  if(pointerLocked && gameActive) player.angle += e.movementX * 0.0028;
+});
+
+// ---------- Update ----------
+function update(dt){
+  const turnSpeed = 2.0;
+  if(keys['arrowleft']) player.angle -= turnSpeed*dt;
+  if(keys['arrowright']) player.angle += turnSpeed*dt;
+
+  let mx=0,my=0;
+  const fx = Math.cos(player.angle), fy = Math.sin(player.angle);
+  const sx = Math.cos(player.angle+Math.PI/2), sy = Math.sin(player.angle+Math.PI/2);
+  if(keys['w']){ mx+=fx; my+=fy; }
+  if(keys['s']){ mx-=fx; my-=fy; }
+  if(keys['a']){ mx-=sx; my-=sy; }
+  if(keys['d']){ mx+=sx; my+=sy; }
+  const len = Math.hypot(mx,my);
+  if(len>0){
+    mx/=len; my/=len;
+    const nx = player.x + mx*player.speed*dt;
+    const ny = player.y + my*player.speed*dt;
+    if(!isWall(nx+Math.sign(mx)*player.radius, player.y)) player.x = nx;
+    if(!isWall(player.x, ny+Math.sign(my)*player.radius)) player.y = ny;
+  }
+
+  const distToExit = Math.hypot(player.x-exitPos.x, player.y-exitPos.y);
+  if(distToExit < 0.6){ endLevel(); }
+}
+
+// ---------- Render (raycasting, DDA) ----------
+function pictureColor(type, hue, wallX, vT){
+  // vT: 0..1 vertical position within the frame inset
+  function hsl(h,s,l){ return `hsl(${(h*360)|0},${s}%,${l}%)`; }
+  if(type==='blank') return hsl(hue, 12, 86);
+  if(type==='landscape'){
+    if(vT < 0.55) return hsl(0.55+hue*0.05, 45, 62 - vT*20); // sky
+    return hsl(0.30+hue*0.1, 35, 28 + (1-vT)*15); // hill
+  }
+  if(type==='abstract'){
+    const band = wallX < 0.5 ? hue : (hue+0.33)%1;
+    return hsl(band, 50, 45 + vT*15);
+  }
+  if(type==='stars'){
+    if(Math.random()<0.02) return hsl(hue, 20, 90);
+    return hsl(0.62, 40, 12 + vT*4);
+  }
+  return hsl(hue,30,50);
+}
+
+function castAndRender(){
+  ctx.fillStyle = `rgb(${palette.ceil[0]},${palette.ceil[1]},${palette.ceil[2]})`;
+  ctx.fillRect(0,0,W,H*0.5);
+  ctx.fillStyle = `rgb(${palette.floor[0]},${palette.floor[1]},${palette.floor[2]})`;
+  ctx.fillRect(0,H*0.5,W,H*0.5);
+
+  const FOV = Math.PI/3;
+  const numRays = Math.floor(W/2);
+  const colW = W/numRays;
+
+  for(let i=0;i<numRays;i++){
+    const rayAngle = player.angle - FOV/2 + (i/numRays)*FOV;
+    const rdx = Math.cos(rayAngle), rdy = Math.sin(rayAngle);
+
+    let mapX = Math.floor(player.x), mapY = Math.floor(player.y);
+    const deltaDistX = Math.abs(1/rdx), deltaDistY = Math.abs(1/rdy);
+    let stepX, stepY, sideDistX, sideDistY;
+
+    if(rdx<0){ stepX=-1; sideDistX=(player.x-mapX)*deltaDistX; } else { stepX=1; sideDistX=(mapX+1-player.x)*deltaDistX; }
+    if(rdy<0){ stepY=-1; sideDistY=(player.y-mapY)*deltaDistY; } else { stepY=1; sideDistY=(mapY+1-player.y)*deltaDistY; }
+
+    let hit=0, side=0, isExitWall=false, steps=0;
+    while(hit===0 && steps<64){
+      steps++;
+      if(sideDistX < sideDistY){ sideDistX+=deltaDistX; mapX+=stepX; side=0; }
+      else { sideDistY+=deltaDistY; mapY+=stepY; side=1; }
+      if(mapX<0||mapY<0||mapX>=mapDim||mapY>=mapDim){ hit=1; break; }
+      if(map[mapY][mapX]===1){
+        hit=1;
+        const dNear = Math.hypot(mapX+0.5-exitPos.x, mapY+0.5-exitPos.y);
+        if(dNear < 1.5) isExitWall = true;
+      }
+    }
+
+    let perpDist = side===0 ? (sideDistX-deltaDistX) : (sideDistY-deltaDistY);
+    perpDist = Math.max(perpDist, 0.0001);
+
+    let wallX = side===0 ? (player.y + perpDist*rdy) : (player.x + perpDist*rdx);
+    wallX -= Math.floor(wallX);
+
+    const lineHeight = H / perpDist;
+    const drawStart = -lineHeight/2 + H/2;
+
+    let brightness = Math.max(brightnessMin, 1 - perpDist/fogDist);
+    if(side===1) brightness *= 0.78;
+
+    let r=palette.wall[0], g=palette.wall[1], b=palette.wall[2];
+    if(isExitWall){
+      r=230; g=200; b=120;
+      brightness = Math.max(brightness, 0.6 + 0.2*Math.sin(performance.now()/450));
+    }
+
+    ctx.fillStyle = `rgb(${(r*brightness)|0},${(g*brightness)|0},${(b*brightness)|0})`;
+    ctx.fillRect(i*colW, drawStart, colW+1, lineHeight);
+
+    // picture frame overlay
+    const frame = frameMap[mapX+','+mapY];
+    if(frame && !isExitWall && wallX > 0.14 && wallX < 0.86){
+      const frameTop = drawStart + lineHeight*0.28;
+      const frameBottom = drawStart + lineHeight*0.72;
+      const insetTop = drawStart + lineHeight*0.32;
+      const insetBottom = drawStart + lineHeight*0.68;
+      // wood border
+      ctx.fillStyle = `rgb(${(70*brightness)|0},${(48*brightness)|0},${(30*brightness)|0})`;
+      ctx.fillRect(i*colW, frameTop, colW+1, frameBottom-frameTop);
+      // picture inset
+      const vT = 0.5;
+      const col = pictureColor(frame.type, frame.hue, wallX, vT);
+      ctx.fillStyle = col;
+      ctx.globalAlpha = Math.max(brightness, 0.35);
+      ctx.fillRect(i*colW, insetTop, colW+1, insetBottom-insetTop);
+      ctx.globalAlpha = 1;
+    }
+  }
+}
+
+// ---------- Audio: synthesized muzak loop (identical approach to Aisle of the Dead) ----------
+let actx, musicOn = true;
+function initAudio(){
+  actx = new (window.AudioContext||window.webkitAudioContext)();
+  startMuzak();
+}
+function startMuzak(){
+  const chords = [
+    [261.6,329.6,392.0],
+    [220.0,277.2,329.6],
+    [174.6,220.0,261.6],
+    [196.0,246.9,293.7],
+  ];
+  let chordIndex = 0;
+  function playChord(){
+    if(!musicOn) { setTimeout(playChord, 2600); return; }
+    const chord = chords[chordIndex % chords.length];
+    chordIndex++;
+    const now = actx.currentTime;
+    chord.forEach((freq,idx)=>{
+      const osc = actx.createOscillator();
+      const gain = actx.createGain();
+      const filter = actx.createBiquadFilter();
+      filter.type='lowpass'; filter.frequency.value = 900;
+      osc.type = idx===0 ? 'triangle':'sine';
+      osc.frequency.value = freq * (idx===2?2:1);
+      gain.gain.setValueAtTime(0, now);
+      gain.gain.linearRampToValueAtTime(0.045, now+0.6);
+      gain.gain.linearRampToValueAtTime(0.0, now+2.5);
+      osc.connect(filter); filter.connect(gain); gain.connect(actx.destination);
+      osc.start(now); osc.stop(now+2.6);
+    });
+    const tick = actx.createOscillator();
+    const tg = actx.createGain();
+    tick.type='square'; tick.frequency.value=1800;
+    tg.gain.setValueAtTime(0.0, now);
+    tg.gain.linearRampToValueAtTime(0.015, now+0.02);
+    tg.gain.linearRampToValueAtTime(0, now+0.08);
+    tick.connect(tg); tg.connect(actx.destination);
+    tick.start(now); tick.stop(now+0.1);
+
+    setTimeout(playChord, 2600);
+  }
+  playChord();
+}
+
+document.getElementById('soundBtn').addEventListener('click', ()=>{
+  musicOn = !musicOn;
+  document.getElementById('soundBtn').textContent = 'MUSIC: '+(musicOn?'ON':'OFF');
+});
+
+// ---------- Game flow ----------
+function endLevel(){
+  gameActive = false;
+  document.exitPointerLock && document.exitPointerLock();
+  const isLast = level>=TOTAL_LEVELS;
+  document.getElementById('levelCompleteTitle').textContent = isLast ? 'YOU HAVE WANDERED THROUGH ALL 40 PATHS' : 'YOU FOUND THE WAY';
+  document.getElementById('levelCompleteText').textContent = isLast
+    ? 'That was the last path. Thank you for wandering.'
+    : `Path ${level+1} of ${TOTAL_LEVELS} is next, whenever you're ready.`;
+  document.getElementById('nextBtn').textContent = isLast ? 'WANDER AGAIN' : 'CONTINUE';
+  document.getElementById('levelScreen').style.display = 'flex';
+}
+
+document.getElementById('startBtn').addEventListener('click', ()=>{
+  document.getElementById('startScreen').style.display='none';
+  if(!actx) initAudio();
+  level = 1;
+  buildLevel(level);
+  gameActive = true;
+  canvas.requestPointerLock();
+});
+
+document.getElementById('nextBtn').addEventListener('click', ()=>{
+  document.getElementById('levelScreen').style.display='none';
+  if(level>=TOTAL_LEVELS){ level = 1; } else { level++; }
+  buildLevel(level);
+  gameActive = true;
+  canvas.requestPointerLock();
+});
+
+// ---------- Main loop ----------
+let last = performance.now();
+function loop(now){
+  const dt = Math.min((now-last)/1000, 0.1);
+  last = now;
+  if(gameActive){
+    update(dt);
+    castAndRender();
+  }
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
